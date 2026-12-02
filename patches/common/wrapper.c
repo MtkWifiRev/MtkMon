@@ -140,9 +140,13 @@ RETURN_DUMMY
  *
  * Call them the way the firmware does: wsysDbgHeader(module, class) first,
  * then wsysDbgOutput(fmt, ...).  wsysDbgHeader sets the "line in progress"
- * byte at 0x020346fc that wsysDbgOutput checks before emitting anything, and
- * output is additionally gated on the log-enable global at 0x02026378 -- so
- * nothing appears unless firmware logging is on (fw_debug / DbgToHostMode).
+ * byte g_fgDbgOutput (0x020346fc) that wsysDbgOutput checks before emitting
+ * anything, and output is additionally gated on g_ucLogMethod (0x02026378,
+ * bit 0 UART, bit 1 host event, bit 7 log buffer) -- so nothing appears
+ * unless firmware logging is on (fw_debug / DbgToHostMode).  Names matched
+ * against the MT7915 WM (2026-12-02); the rest of that logger state is in
+ * patches/mt7961/20260224/mt79icap/src/mt7961_names.h.  Ghidra's RAM program
+ * labels 0x00921898 "wsysTaskYield"; it is wsysDbgHeader.
  * ========================================================================= */
 
 #endif /*WRAPPER_C*/

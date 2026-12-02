@@ -3,7 +3,9 @@
  * were byte-verified in out_0_0x915000 before patching).
  *
  * Fix A (4.25): NOP the unmapped 0x0000d440 read-modify-write in the type-4
- *   branch of halRbistSetBbpCapNode (0x0096c770-0x0096c77d, 14 bytes). Without
+ *   branch of halRbistSetBbpCapNode (0x0096c770-0x0096c77d, 14 bytes). The
+ *   intended target is the DFE capture MODE register DFE_CAP_MODE
+ *   (0x830ad440, mt7961_names.h); the stock code drops its base. Without
  *   it, capture_node=0x40000000 (the only config known to produce real I/Q on
  *   mt7915) kills the chip. a0/a2 are both reassigned immediately after the
  *   block (sethi a0 @0x96c77e, lwi a2 @0x96c782), so the NOPs are provably
@@ -35,6 +37,7 @@
 #pragma NEXMON targetregion "patch"
 #include <firmware_version.h>
 #include <patcher.h>
+#include "mt7961_names.h"
 
 /* same macro set wrapper.c uses (this TU does not include wrapper.h) */
 #ifndef WRAPPER_H
@@ -43,21 +46,31 @@
     #define AT(CHIPVER, FWVER, ADDR) __attribute__((naked, at(ADDR, "dummy", CHIPVER, FWVER)))
 #endif
 
-#define ICAP_MODE   (*(volatile unsigned int *)0x02017310)
-#define ICAP_MARKER (*(volatile unsigned int *)0x02017314)
-#define MON_CUSTOM_RANGE (*(volatile unsigned int *)0x020173c8)
+/* Patch-owned words in the free .bss_low range (mt7961_names.h). */
+#define ICAP_MODE_ADDR		0x02017310u
+#define ICAP_MARKER_ADDR	0x02017314u
+#define MON_CUSTOM_RANGE_ADDR	0x020173c8u
+_Static_assert(PATCH_DLM_WORD_OK(ICAP_MODE_ADDR), "ICAP_MODE outside the free DLM range");
+_Static_assert(PATCH_DLM_WORD_OK(ICAP_MARKER_ADDR), "ICAP_MARKER outside the free DLM range");
+_Static_assert(PATCH_DLM_WORD_OK(MON_CUSTOM_RANGE_ADDR), "MON_CUSTOM_RANGE outside the free DLM range");
+#define ICAP_MODE   MT7961_REG32(ICAP_MODE_ADDR)
+#define ICAP_MARKER MT7961_REG32(ICAP_MARKER_ADDR)
+#define MON_CUSTOM_RANGE MT7961_REG32(MON_CUSTOM_RANGE_ADDR)
 
 /* Called only after BBP setup, with trigger-last enabled. Use MCU-side MMIO:
  * host regidx/regval writes did not latch these RBIST registers in normal
  * mode. Leave trigger clear; icap_arm_then_trig calls the firmware's
- * trigger wrapper after this helper returns. */
+ * trigger wrapper after this helper returns. The ICAP is held in reset
+ * (ICAPCR0 = 0) while the window is set: ADDR0 = units 0..0xffc, and
+ * PSE_END_ADDR cleared. */
 __attribute__((noinline)) void monitor_custom_range_config(void) {
-    volatile unsigned int *ctrl = (volatile unsigned int *)0x80021090;
+    volatile unsigned int *ctrl = (volatile unsigned int *)ICAPCR0_CTRL;
     *ctrl = 0;
-    *(volatile unsigned int *)0x80021098 = 0;
-    *(volatile unsigned int *)0x8002109c = 0xffc;
-    *(volatile unsigned int *)0x800210c0 = 0;
-    *ctrl = 0x24f1;
+    MT7961_REG32(ICAPCR2_ADDR0_START) = 0;
+    MT7961_REG32(ICAPCR3_ADDR0_END) = 0xffc;
+    MT7961_REG32(ICAPCR12_PSE_END_ADDR) = 0;
+    *ctrl = 0x24f1;     /* EN | [7:4] | SW_RST_B | RING_BUF, the firmware's own
+                         * armed value; CAPTURE (bit 1) left clear */
 }
 
 /* firmware functions (dummies; placed by at() below) */

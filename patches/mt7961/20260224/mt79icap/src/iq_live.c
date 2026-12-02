@@ -33,6 +33,7 @@
 #include <firmware_version.h>
 #include <patcher.h>
 #include <nds32_intrinsic.h>
+#include "mt7961_names.h"
 
 /* same macro set wrapper.c uses (this TU does not include wrapper.h) */
 #ifndef WRAPPER_H
@@ -41,12 +42,20 @@
     #define AT(CHIPVER, FWVER, ADDR) __attribute__((naked, at(ADDR, "dummy", CHIPVER, FWVER)))
 #endif
 
-#define IQ_MODE    (*(volatile unsigned int *)0x02017340)
-#define IQ_GENERATION (*(volatile unsigned int *)0x020173a8)
-#define IQ_EOF_GENERATION (*(volatile unsigned int *)0x020173ac)
+/* Patch-owned words in the free .bss_low range (mt7961_names.h). */
+#define IQ_MODE_ADDR		0x02017340u
+#define IQ_GENERATION_ADDR	0x020173a8u
+#define IQ_EOF_GENERATION_ADDR	0x020173acu
+_Static_assert(PATCH_DLM_WORD_OK(IQ_MODE_ADDR) && PATCH_DLM_WORD_OK(IQ_GENERATION_ADDR) &&
+               PATCH_DLM_WORD_OK(IQ_EOF_GENERATION_ADDR), "IQ words outside the free DLM range");
+#define IQ_MODE    MT7961_REG32(IQ_MODE_ADDR)
+#define IQ_GENERATION MT7961_REG32(IQ_GENERATION_ADDR)
+#define IQ_EOF_GENERATION MT7961_REG32(IQ_EOF_GENERATION_ADDR)
 
-#define MCUTICK    (*(volatile unsigned int *)0x89020068) /* free-run counter, FUN_0080ce6c(4) */
-#define RBIST_WPTR (*(volatile unsigned int *)0x800210b4)
+/* GPT4, the ROM's cos_get_systime_gpt4 (romTimerRegRead(4), 0x0080ce6c) */
+#define MCUTICK    MT7961_REG32(MCU_GPT4_COUNT)
+/* ICAPCR9 WIFI_DGB_STOP_ADDR: the ICAP's live write pointer, in 4-byte units */
+#define RBIST_WPTR MT7961_REG32(ICAPCR9_WIFI_DGB_STOP_ADDR)
 
 /* The query the builder calls (hooked at 0x0095c864), for mode 0.
  * noinline, noclone and the empty asm keep gcc from inlining or
@@ -78,9 +87,10 @@ iq_end(unsigned *wf_out, unsigned *smpl_out, unsigned *bank_out,
 /* v62: IQB2 block streaming through MCU-WFDMA TX0 (mode 6).
  *
  * TX0 is the boot ROM's firmware->host ring (fwDownloadSendToHif ->
- * halWfdmaHardXmit(0, 0, pkt) @ ROM 0x0082e31e). The RAM firmware sends its
- * events through PSE instead and leaves TX0 idle (base 0x02109900, 4
- * descriptors, cidx == didx == 2). Its DMA reads any MCU address we tried,
+ * halWfdmaHardXmit(0, 0, pkt) @ ROM 0x0082e31e), MCU DMA0 TX ring 0. The RAM
+ * firmware sends its events through PSE instead and leaves TX0 idle (base
+ * 0x02109900 = the ROM's g_arWfdmaTxBuf from halWfdmaInit, 4 descriptors,
+ * cidx == didx == 2). Its DMA reads any MCU address we tried,
  * including the ICAP window 0xe0200000, and delivers each packet to the host
  * main bulk-IN queue, where mt7921/iqstream.c takes it. No CPU copy: per
  * block the CPU writes one 0x44-byte header and one or two descriptors.
@@ -106,7 +116,7 @@ iq_end(unsigned *wf_out, unsigned *smpl_out, unsigned *bank_out,
  * (first part = 480 mod 640 bytes with 16304-byte blocks) returned wrong ICAP
  * data in 1 of 8 blocks, while unsplit and DLM sources were exact. Packets
  * must stay below ~16392 bytes: longer MCU->USB transfers were truncated.
- * Host rule: the firmware SER check (g_ucEnableSER, 0x0202e08c) must be
+ * Host rule: the firmware SER check (g_ucEnableSER, FW_G_UCENABLESER) must be
  * masked while streaming from 0xe0200000; after ~0.2-0.4 GB of such reads it
  * otherwise resets the MCU WFDMA and host commands time out.
  * Status written by the firmware:
@@ -115,14 +125,18 @@ iq_end(unsigned *wf_out, unsigned *smpl_out, unsigned *bank_out,
  *   13 EOF blocks  14 start tick  15 end tick  16 late blocks (producer
  *   within one block of lapping at submit)  17 max producer lead (bytes)
  * Descriptor ring 0x0210a000 (32 x 16 B), header slots 0x0210b000 (32 x
- * 0x48 B); 0x02109980..0x0210bfff held power-on noise, i.e. unused. */
-#define WF_TX0_BASE (*(volatile unsigned *)0x54000300)
-#define WF_TX0_CNT  (*(volatile unsigned *)0x54000304)
-#define WF_TX0_CIDX (*(volatile unsigned *)0x54000308)
-#define WF_TX0_DIDX (*(volatile unsigned *)0x5400030c)
-#define TX0_ROM_BASE 0x02109900u
+ * 0x48 B); 0x02109980..0x0210bfff held power-on noise, i.e. unused. It
+ * starts right after the ROM's WFDMA area (pools from 0x02100000, then
+ * g_arWfdmaRxBuf and g_arWfdmaTxBuf, ROM_WFDMA_END in mt7961_names.h), and
+ * neither the ROM nor the WM references it. */
+#define WF_TX0_BASE MT7961_REG32(MCU_DMA0_TX0_BASE)
+#define WF_TX0_CNT  MT7961_REG32(MCU_DMA0_TX0_CNT)
+#define WF_TX0_CIDX MT7961_REG32(MCU_DMA0_TX0_CIDX)
+#define WF_TX0_DIDX MT7961_REG32(MCU_DMA0_TX0_DIDX)
+#define TX0_ROM_BASE ROM_G_ARWFDMATXBUF
 #define TX0_ROM_CNT  4u
 #define TX0_ROM_IDX  2u            /* ROM's cached index since boot */
+_Static_assert(0x02109a00u >= ROM_WFDMA_END, "control block overlaps the ROM's WFDMA area");
 #define DMA_RING     0x0210a000u
 #define DMA_HDRS     0x0210b000u
 #define DMA_NDESC    32u

@@ -3,7 +3,9 @@
  * executes; host reads the result from MB_VAL. Reads/writes ANY address the MCU
  * can reach (SYSRAM, MCU regs, code RAM reads) - bypasses regidx write limits.
  *
- * Mailbox: 0x02017300-0x0201730b, in region-1 DLM. Although the IMAGE has the
+ * Mailbox: 0x02017300-0x0201730b, in region-1 DLM, inside the range of
+ * .bss_low that the 20260224 WM never accesses (PATCH_DLM_FREE_START..END in
+ * mt7961_names.h, checked statically in Ghidra). Although the IMAGE has the
  * string "wsysIsrProcessLmacIST" there, the WM crt zeroes that range at boot
  * (runtime reads 0; same for 0x020173c8). Validated live on 20260224: marker
  * words written via regidx/regval at 0x02017300/04/08 survive association +
@@ -18,10 +20,16 @@
 #pragma NEXMON targetregion "patch"
 #include <firmware_version.h>
 #include <patcher.h>
+#include "mt7961_names.h"
 
-#define MB_TRIG (*(volatile unsigned int *)0x02017300)  /* 0 idle;1 read;2 write */
-#define MB_ADDR (*(volatile unsigned int *)0x02017304)
-#define MB_VAL  (*(volatile unsigned int *)0x02017308)  /* write value / read result */
+#define MB_TRIG_ADDR	0x02017300u
+#define MB_ADDR_ADDR	0x02017304u
+#define MB_VAL_ADDR	0x02017308u
+_Static_assert(PATCH_DLM_WORD_OK(MB_TRIG_ADDR) && PATCH_DLM_WORD_OK(MB_VAL_ADDR),
+               "mem_agent mailbox outside the free DLM range");
+#define MB_TRIG MT7961_REG32(MB_TRIG_ADDR)  /* 0 idle;1 read;2 write */
+#define MB_ADDR MT7961_REG32(MB_ADDR_ADDR)
+#define MB_VAL  MT7961_REG32(MB_VAL_ADDR)   /* write value / read result */
 
 void mem_agent(void) {
     unsigned int op = MB_TRIG;
