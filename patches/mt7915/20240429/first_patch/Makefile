@@ -96,11 +96,13 @@ mt7915_wm.bin: mt7915_wm.bin.crc
 clean: FORCE
 	$(Q)rm -r obj gen log out_0_0x21fc00 out_1_0x31dc00 out_2_0x417400 out_3_0xe0022800 out_4_0xe0086e00 out_5_0x23ac00 out_6_0x400000 trailer.bin mt7915_mod_wm.bin out_3.crc
 
+# Override the device with: make install DEV=root@somehost
+DEV?=root@192.168.1.1
+
 install:
-	scp -O -oHostKeyAlgorithms=+ssh-rsa final_ram_fw.bin root@192.168.1.1:/lib/firmware/mediatek/mt7981_wm.bin
-	scp -O -oHostKeyAlgorithms=+ssh-rsa final_rom_fw.bin root@192.168.1.1:/lib/firmware/mediatek/mt7981_rom_patch.bin
+	scp -O -oHostKeyAlgorithms=+ssh-rsa mt7915_mod_wm.bin $(DEV):/lib/firmware/mediatek/mt7915_wm.bin
 
 reload:
-	ssh root@192.168.1.1 "rmmod mt7915e && rmmod mt76_connac_lib && modprobe mt76_connac_lib && modprobe mt7915e"
+	ssh $(DEV) "rmmod mt7915e && rmmod mt76_connac_lib && modprobe mt76_connac_lib && modprobe mt7915e"
 
 FORCE:

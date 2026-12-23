@@ -106,9 +106,9 @@ WIFI_RAM_CODE_MT7961_1.bin: $(RAM_FILE) $(RAM_FILE).crc
 clean: FORCE
 	$(Q)rm -rf obj gen log out_0_0x915000.crc out_0_0x915000 out_1_0x2015c00 out_2_0x404400 out_3_0xe0270000 out_4_0x0 trailer.bin  WIFI_RAM_CODE_MT7961_1.bin
 
-# The MT7921AU stick lives on ubuntuvm03 (ssh root, no sudo).  Override with
+# Host with the MT7921AU stick (ssh as root, no sudo):
 #   make install DEV=root@somehost
-DEV?=root@ubuntuvm03
+DEV?=$(error set DEV, e.g. make $@ DEV=root@somehost)
 SSH?=ssh -4 -o CheckHostIP=no
 
 install: WIFI_RAM_CODE_MT7961_1.bin
