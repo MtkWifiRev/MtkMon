@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""play.py <samples.npz> [--freq MHz] [--repeats N] [--pictures N] [--dc I,Q]
+"""play.py <picture.npz> [--freq MHz] [--repeats N] [--pictures N] [--dc I,Q]
 
-Paints the samples made by paint.py with a stick that runs this firmware (load.sh) while txlock.ko
-is loaded. Run as root. Needs the Mtk79ICAP driver (debugfs "spectrum"). A row takes repeats x 61 us.
+Paints a picture made by paint.py with a stick that runs this firmware (load.sh) while txlock.ko
+is loaded. Run as root. Needs the Mtk79ICAP driver (debugfs "spectrum"). A row takes repeats x 61 us
+(I/Q samples, up to 3.5 MHz wide) or repeats x 1.64 ms (tones, 5 to 80 MHz wide).
 The stick transmits on the given frequency: use one you are allowed to use."""
 import argparse
 import glob
@@ -18,6 +19,9 @@ CTL0, CTL1, CTL2 = 0x8308fc00, 0x8308fc04, 0x8308fc08               # TX pattern
 LOCK = "/sys/kernel/debug/txlock/hold"
 STATES = {"fast": 7792, "slow": 8208}                               # CPU cycles per repeat, see paint.py
 ROWS, NS = 128, 256
+# Tones: slowest DMA limiter setting, 1024 x 0.8 CPU cycles per word on average, plus a small margin
+TONE_LIM, TONE_PER = 1023, (int(NS * 1024 * .8) // 125 + 4) * 125
+BANDS = ((2400, 2483.5), (5150, 5895))                              # for the check of wide pictures
 
 
 def find_stick():
@@ -69,10 +73,10 @@ def word(i, q):
     return (q & 0xfff) << 16 | (i & 0xfff)
 
 
-def paint(rows, repeats, per, pictures=1):
+def paint(rows, repeats, per, pictures=1, lim=0, tones=0):
     if rd(MB_TRIG):
         raise RuntimeError("mailbox busy: run load.sh again")
-    for k, v in enumerate((0, rows, NS, repeats, per, 0, pictures, 0)):
+    for k, v in enumerate((0, rows, NS, repeats, per, lim, pictures, 0, 0, tones)):
         wr(CB + 4 * k, v)
     wr(CB, MAGIC)
     wr(MB_TRIG, 4)
@@ -119,10 +123,40 @@ def carrier_on(dc):
         mwrite(CTL2, word(*dc))
 
 
+def tone_on(quiet):
+    """The stock +20 MHz tone switches the transmitter on; it is turned down at once."""
+    at("at_set 100 3")
+    at("at_set 2 1", .1)
+    at("at_set 1 15", 0)
+    t = time.monotonic()
+    while rd(CTL0) != 0xc0830400:
+        if time.monotonic() - t > 1:
+            raise RuntimeError("transmitter did not start")
+    mwrite(CTL0, quiet)
+    time.sleep(.05)
+    if rd(CTL0) != quiet:           # the stock setup may have come later
+        mwrite(CTL0, quiet)
+
+
 def carrier_off():
     at("at_set 1 0", .1)
     mwrite(CTL1, 0x100)
     at("at_set 2 0", .1)
+    at("at_set 100 0")
+
+
+def occupied(z, mhz):
+    """Range in MHz with the copies: every tone has copies one generator rate away. They were
+    received up to about 80 MHz from the centre; beyond that the chip filters them (-24 dB or weaker)."""
+    e = min(80, float(z["rate"]) + float(z["width"]) / 2)
+    return mhz - e, mhz + e
+
+
+def write_buffer(w):
+    for k, x in enumerate(w):
+        wr(BUF + 4 * k, x)
+    if any(rd(BUF + 4 * k) != x for k, x in enumerate(w)):
+        raise RuntimeError("upload failed")
 
 
 def upload(words, dc):
@@ -131,49 +165,72 @@ def upload(words, dc):
     i, q = s(w), s(w >> 16)
     f = min(1, (2045 - max(map(abs, dc))) / np.hypot(i, q).max())   # leave room for the offset
     i, q = np.round(i * f).astype(int) + dc[0], np.round(q * f).astype(int) + dc[1]
-    w = ((q & 0xfff) << 16 | (i & 0xfff)).tolist()
-    for k, x in enumerate(w):
-        wr(BUF + 4 * k, x)
-    if any(rd(BUF + 4 * k) != x for k, x in enumerate(w)):
-        raise RuntimeError("upload failed")
+    write_buffer(((q & 0xfff) << 16 | (i & 0xfff)).tolist())
+
+
+def play_samples(z, a, dc):
+    for k in range(NS):
+        wr(BUF + 4 * k, word(*dc))
+    carrier_on(dc)
+    r = paint(1, 2000, STATES["fast"])                              # does the fast timing work?
+    carrier_off()
+    if r["error"]:
+        raise RuntimeError(f"player error {r['error']}")
+    state = "slow" if r["late"] else "fast"
+    print(f"clock state: {state}" + (" (stronger side copies; load.sh again may give the fast state)"
+                                     if r["late"] else ""))
+    upload(z[state], dc)
+    print(f"painting at {a.freq} MHz", flush=True)
+    carrier_on(dc)
+    return paint(ROWS, a.repeats, STATES[state], a.pictures)
+
+
+def play_tones(z, a):
+    w = z["tones"]
+    write_buffer(w.ravel().tolist())
+    print(f"painting at {a.freq} MHz, {float(z['width']):.0f} MHz wide", flush=True)
+    tone_on(0xc0700000 | int(w[0, 0]) & 0x30000)
+    return paint(ROWS, a.repeats, TONE_PER, a.pictures, TONE_LIM, 1)
 
 
 def main():
     global D
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("samples")
-    p.add_argument("--freq", type=int, default=2412, metavar="MHz")
-    p.add_argument("--repeats", type=int, default=200, help="per row; 200 = 1.6 s per picture (default)")
+    p.add_argument("picture")
+    p.add_argument("--freq", type=int, metavar="MHz", help="centre; default 2412, must be given for wide pictures")
+    p.add_argument("--repeats", type=int, help="per row; default 200 (samples) or 8 (tones), "
+                   "about 1.6 s per picture")
     p.add_argument("--pictures", type=int, default=1, help="1 to 10")
     p.add_argument("--dc", default="0,0", metavar="I,Q", help="constant offset against the centre line, "
-                   "e.g. --dc=-820,243")
+                   "e.g. --dc=-820,243 (samples only)")
     a = p.parse_args()
     dc = tuple(int(x) for x in a.dc.split(","))
-    sec = ROWS * a.repeats * STATES["slow"] * a.pictures / 128e6
+    z = np.load(a.picture)
+    tones = "tones" in z
+    a.repeats = a.repeats if a.repeats is not None else 8 if tones else 200
+    sec = ROWS * a.repeats * (TONE_PER if tones else STATES["slow"]) * a.pictures / 128e6
     if len(dc) != 2 or max(map(abs, dc)) > 1700 or not 1 <= a.pictures <= 10 or a.repeats < 1 or sec > 11.5:
         p.error("limits: 10 pictures, 11.5 s in total, offset up to 1700")
-    z = np.load(a.samples)
-    if any(z[s].shape != (ROWS, NS) for s in STATES):
+    if any(s not in z or z[s].shape != (ROWS, NS) for s in (["tones"] if tones else STATES)):
         p.error("not made by paint.py")
+    if tones:
+        if a.freq is None:
+            p.error("wide pictures need --freq")
+        if any(dc):
+            p.error("--dc works for pictures up to 3.5 MHz only")
+        if (z["tones"] >> 30 != 3).any():
+            p.error("bad tone words")
+        lo, hi = occupied(z, a.freq)
+        print(f"occupies about {lo:.0f} to {hi:.0f} MHz including the copies outside the picture")
+        if not any(b[0] <= lo and hi <= b[1] for b in BANDS):
+            p.error(f"this does not fit into one band {BANDS}: change --freq or use a narrower picture")
+    a.freq = a.freq or 2412
     D = find_stick()
     if not os.path.exists(LOCK):
         sys.exit("txlock.ko is not loaded")
     try:
         test_mode(a.freq)
-        for k in range(NS):
-            wr(BUF + 4 * k, word(*dc))
-        carrier_on(dc)
-        r = paint(1, 2000, STATES["fast"])                          # does the fast timing work?
-        carrier_off()
-        if r["error"]:
-            raise RuntimeError(f"player error {r['error']}")
-        state = "slow" if r["late"] else "fast"
-        print(f"clock state: {state}" + (" (stronger side copies; load.sh again may give the fast state)"
-                                         if r["late"] else ""))
-        upload(z[state], dc)
-        print(f"painting at {a.freq} MHz", flush=True)
-        carrier_on(dc)
-        r = paint(ROWS, a.repeats, STATES[state], a.pictures)
+        r = play_tones(z, a) if tones else play_samples(z, a, dc)
         print("done" if not (r["error"] or r["late"]) else f"problem: {r}")
     finally:
         for f in (carrier_off, lambda: at("mode 0")):               # never leave the transmitter on

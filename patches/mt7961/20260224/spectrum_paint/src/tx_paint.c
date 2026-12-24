@@ -1,8 +1,13 @@
-/* tx_paint: play a table of short cyclic waveforms ("rows") from the SYSRAM
- * buffer, each repeated many times: spectrum painting
- * (tools/paint.py makes the rows, tools/play.py uploads and starts them).
- * Called by mem_agent for mailbox op 4. The samples are moved by the general
- * DMA (0x80010000, channels 0 and 1 in turn); its limiter sets the sample rate.
+/* tx_paint: play a table of rows from the SYSRAM buffer, each repeated many
+ * times: spectrum painting (tools/paint.py makes the rows, tools/play.py
+ * uploads and starts them). Called by mem_agent for mailbox op 4.
+ * Target 0: a word is an I/Q sample for CTL_2, a row a short cyclic waveform.
+ * Target 1: a word is a CTL_0 value (step and level of the tone generator), a
+ * row a list of single tones. Bits 31 and 30 must stay set in every word.
+ * The words are moved by the general DMA (0x80010000, channels 0 and 1 in
+ * turn). Its limiter sets the average word rate but releases words in pairs:
+ * the first one is held for one bus write (0.23 us) only, the second one for
+ * the rest. For equal times store every word twice.
  * The CPU starts every repeat at an exact cycle count, so a row stays strictly
  * periodic. Runs only while the stock DC tone is on. Interrupts are off for
  * the whole picture: the host must not access the chip meanwhile. */
@@ -24,19 +29,19 @@
 #define CYC()    ((unsigned)__nds32__mfsr(NDS32_SR_PFMC0))
 
 /* CB in:  0 magic 1 rows 2 samples per row 3 repeats per row 4 cycles per repeat
- *         5 limiter count 6 pictures 7 (state)
+ *         5 limiter count 6 pictures 7 (state) 9 target: 0 = CTL_2, 1 = CTL_0
  * CB out: 7 state (1 playing 2 done) 11 error 12 repeats played 13 repeats
  *         started late 14 max lateness (cycles) 16/17 old CTL_2/1 */
 void __attribute__((noinline)) tx_paint(void)
 {
     volatile unsigned *cb = CB, *d;
-    unsigned rows = cb[1], ns = cb[2], rep = cb[3], per = cb[4], lim = cb[5], pics = cb[6];
-    unsigned err = 0, gie, pfm, next, row, r, n = 0, late = 0, maxl = 0, k, src;
+    unsigned rows = cb[1], ns = cb[2], rep = cb[3], per = cb[4], lim = cb[5], pics = cb[6], tones = cb[9];
+    unsigned c0, err = 0, gie, pfm, next, row, r, n = 0, late = 0, maxl = 0, k, src;
     int lag;
 
     for (k = 11; k < 18; k++)
         cb[k] = 0;
-    if (cb[0] != TX_MAGIC || !rows || rows > 512u || ns < 32u || ns > 4096u || rows * ns > BUF_WORDS ||
+    if (cb[0] != TX_MAGIC || tones > 1u || !rows || rows > 512u || ns < 32u || ns > 4096u || rows * ns > BUF_WORDS ||
         !rep || rep > 20000u || lim > 1023u || per < ns * 30u || per > 1000000u ||
         rep * (per / 125u + 1u) > MAX_CYC || !pics || pics > 10u ||
         pics * rows * (rep * (per / 125u + 1u) / 1024u + 1u) > 12000u) {       /* 12 s */
@@ -54,14 +59,16 @@ void __attribute__((noinline)) tx_paint(void)
     pfm = __nds32__mfsr(NDS32_SR_PFM_CTL);
     __nds32__mtsr(1u, NDS32_SR_PFM_CTL);
     __nds32__isb();
+    c0 = R32(CTL0);
     cb[16] = R32(CTL2);
     cb[17] = R32(CTL1);
-    R32(CTL1) = cb[17] | (1u << 22);
+    if (!tones)
+        R32(CTL1) = cb[17] | (1u << 22);        /* FORCE_DC: send CTL_2 */
     for (k = 0; k < 2; k++) {
         d = CH(k);
         d[0] = 0;
         d[1] = 0;
-        d[8] = CTL2;
+        d[8] = tones ? CTL0 : CTL2;
         d[6] = 0x22000008u | (lim << 5) | (lim ? 4u : 0u);
     }
     cb[7] = 1;
@@ -106,6 +113,8 @@ stop:
         ;
     if (k == 100000u)
         err |= 8u;
+    if (tones)
+        R32(CTL0) = c0;
     R32(CTL2) = cb[16];
     R32(CTL1) = cb[17];
     if (gie)

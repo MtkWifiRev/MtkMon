@@ -1,7 +1,7 @@
 FW_PATH=$(NEXMON_ROOT)/firmwares/mt7961/20260224
 # Version label in the image trailer (at most 10 characters), shown by mt76 as
 # "WM Firmware Version". Never loaded into the chip.
-FW_LABEL ?= txpaint_v1
+FW_LABEL ?= txpaint_v2
 include $(FW_PATH)/definitions.mk
 
 LOCAL_SRCS=$(wildcard src/*.c)
