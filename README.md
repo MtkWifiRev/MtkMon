@@ -10,7 +10,7 @@ Write firmware patches for MediaTek Wi-Fi chips in C. Based on [Nexmon](https://
 |---|---|---|
 | mt7915 | `mt7915/20240429/first_patch` | Hello world: prints to the firmware log |
 | mt7981 | `mt7981/20221208/first_patch` | Hello world, loaded through the ROM patch |
-| mt7961 (MT7921AU) | `mt7961/20260224/mt79icap` | I/Q capture, for the [Mtk79ICAP](https://github.com/MtkWifiRev/Mtk79ICAP) driver |
+| mt7961 (MT7921AU) | `mt7961/20260224/mt79icap` | I/Q capture and the `spectrum_paint` transmit player, for the [Mtk79ICAP](https://github.com/MtkWifiRev/Mtk79ICAP) driver |
 | mt7961 (MT7921AU) | `mt7961/20260224/spectrum_paint` | Draws pictures into a waterfall, up to 80 MHz wide, see its [README](patches/mt7961/20260224/spectrum_paint/README.md) |
 
 The other patches (mt6769 and mt7961/20240826) are old experiments and do not build at the moment.

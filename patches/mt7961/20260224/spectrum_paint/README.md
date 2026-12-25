@@ -45,6 +45,11 @@ tools/play.py wide.npz --freq 5785 --pictures 3
 rmmod txlock; tools/load.sh stock                # back to the installed firmware
 ```
 
+**With the I/Q capture firmware:** `iq_dma_v67` or later (`../mt79icap`) contains the same player, and
+the driver that belongs to it has the lock built in. Then neither this image nor `txlock` is needed:
+run `tools/load.sh installed`, then `paint.py` and `play.py` as above. Run `load.sh installed` again
+before receiving. Tested with a 2 MHz picture at 5785 MHz; wide pictures not yet with that firmware.
+
 - `--repeats` sets the row time: 200 (narrow) or 8 (wide) = about 1.6 s per picture. At most
   10 pictures and 11.5 s per run.
 - Receiver: tune to the same frequency, new lines at the top. Span about 6 MHz for a 2 MHz
@@ -76,6 +81,8 @@ rmmod txlock; tools/load.sh stock                # back to the installed firmwar
 - The limiter of the DMA releases words in pairs: the first is held for 0.23 us only, the second
   for the rest. That is why every tone is stored twice.
 - `src/mem_agent.c`: mailbox in DLM; operation 4 starts the player.
+- `../mt79icap` builds the same `src/tx_paint.c` with `TX_PAINT_WITH_ICAP`: it then refuses to play
+  (error 5) while a capture is writing into the sample buffer.
 - `src/sysram_layout.c`: reserves the 128 KiB sample buffer at `0xe0210000`.
 - While it plays, interrupts are off and the chip answers nothing. `txlock` keeps the
   driver away meanwhile; a register read that times out makes it reset the stick.

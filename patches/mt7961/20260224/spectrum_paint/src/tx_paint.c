@@ -28,8 +28,36 @@
 #define CH(i)    ((volatile unsigned *)(0x80010000u + ((i) << 8)))
 #define CYC()    ((unsigned)__nds32__mfsr(NDS32_SR_PFMC0))
 
+#ifdef TX_PAINT_WITH_ICAP
+/* Built into the I/Q capture image (../mt79icap): the capture ring starts at
+ * 0xe0200000, so one larger than 64 KiB covers BUF. Its size alone is no
+ * problem, the picture is uploaded again for every run; only a capture that is
+ * still writing would spoil it (e.g. a stream whose stop was not acknowledged).
+ * "Writing" is read from the write pointer, because the enable bit can stay
+ * set after a stop. */
+#define IQ_MODE   0x02017340u            /* iq_live.c: 0 = no stream */
+#define ICAP_END  0x8002109cu            /* last word of the ring */
+#define ICAP_WPTR 0x800210b4u            /* live write pointer, in words */
+#define BUF_WORD  0x4000u                /* BUF as a word index in the ring */
+static __attribute__((noinline)) unsigned capture_in_buf(void)
+{
+    unsigned p = R32(ICAP_WPTR), n = 100;
+
+    if (R32(IQ_MODE))
+        return 1;
+    if ((R32(ICAP_END) & 0x3ffffu) < BUF_WORD)
+        return 0;
+    while (--n)                          /* some microseconds */
+        if (R32(ICAP_WPTR) != p)
+            return 1;
+    return 0;
+}
+#endif
+
 /* CB in:  0 magic 1 rows 2 samples per row 3 repeats per row 4 cycles per repeat
  *         5 limiter count 6 pictures 7 (state) 9 target: 0 = CTL_2, 1 = CTL_0
+ * Errors: 1 parameters 2 tone not on 3 DMA busy 4, 8 DMA stuck 5 capture is
+ *         writing into the buffer (I/Q capture image only)
  * CB out: 7 state (1 playing 2 done) 11 error 12 repeats played 13 repeats
  *         started late 14 max lateness (cycles) 16/17 old CTL_2/1 */
 void __attribute__((noinline)) tx_paint(void)
@@ -56,6 +84,12 @@ void __attribute__((noinline)) tx_paint(void)
         err = 3;
         goto out;
     }
+#ifdef TX_PAINT_WITH_ICAP
+    if (capture_in_buf()) {
+        err = 5;
+        goto out;
+    }
+#endif
     pfm = __nds32__mfsr(NDS32_SR_PFM_CTL);
     __nds32__mtsr(1u, NDS32_SR_PFM_CTL);
     __nds32__isb();

@@ -27,14 +27,17 @@
 #define MB_VAL_ADDR	0x02017308u
 _Static_assert(PATCH_DLM_WORD_OK(MB_TRIG_ADDR) && PATCH_DLM_WORD_OK(MB_VAL_ADDR),
                "mem_agent mailbox outside the free DLM range");
-#define MB_TRIG MT7961_REG32(MB_TRIG_ADDR)  /* 0 idle;1 read;2 write */
+#define MB_TRIG MT7961_REG32(MB_TRIG_ADDR)  /* 0 idle;1 read;2 write;4 transmit */
 #define MB_ADDR MT7961_REG32(MB_ADDR_ADDR)
 #define MB_VAL  MT7961_REG32(MB_VAL_ADDR)   /* write value / read result */
+
+void tx_paint(void);            /* ../spectrum_paint/src/tx_paint.c */
 
 void mem_agent(void) {
     unsigned int op = MB_TRIG;
     if (op == 1) MB_VAL = *(volatile unsigned int *)MB_ADDR;       /* read  */
     else if (op == 2) *(volatile unsigned int *)MB_ADDR = MB_VAL;  /* write */
+    else if (op == 4) tx_paint();
     MB_TRIG = 0;
 }
 

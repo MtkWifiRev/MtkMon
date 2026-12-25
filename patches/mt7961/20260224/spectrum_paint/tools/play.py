@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """play.py <picture.npz> [--freq MHz] [--repeats N] [--pictures N] [--dc I,Q]
 
-Paints a picture made by paint.py with a stick that runs this firmware (load.sh) while txlock.ko
-is loaded. Run as root. Needs the Mtk79ICAP driver (debugfs "spectrum"). A row takes repeats x 61 us
+Paints a picture made by paint.py with a stick that runs the I/Q firmware iq_dma_v67 or later, or this
+firmware (load.sh) while txlock.ko is loaded. Run as root. Needs the Mtk79ICAP driver (debugfs "spectrum"). A row takes repeats x 61 us
 (I/Q samples, up to 3.5 MHz wide) or repeats x 1.64 ms (tones, 5 to 80 MHz wide).
 The stick transmits on the given frequency: use one you are allowed to use."""
 import argparse
+import errno
 import glob
 import os
 import sys
@@ -17,6 +18,8 @@ MB_TRIG, MB_ADDR, MB_VAL = 0x02017300, 0x02017304, 0x02017308       # src/mem_ag
 CB, MAGIC, BUF = 0x02017344, 0x54585036, 0xe0210000                 # src/tx_paint.c
 CTL0, CTL1, CTL2 = 0x8308fc00, 0x8308fc04, 0x8308fc08               # TX pattern unit
 LOCK = "/sys/kernel/debug/txlock/hold"
+TX = None                       # open debugfs spectrum/tx: the driver starts the player and keeps away itself
+ERRORS = {1: "bad parameters", 2: "tone not on", 3: "DMA busy", 5: "an I/Q capture is still writing into the buffer"}
 STATES = {"fast": 7792, "slow": 8208}                               # CPU cycles per repeat, see paint.py
 ROWS, NS = 128, 256
 # Tones: slowest DMA limiter setting, 1024 x 0.8 CPU cycles per word on average, plus a small margin
@@ -79,6 +82,9 @@ def paint(rows, repeats, per, pictures=1, lim=0, tones=0):
     for k, v in enumerate((0, rows, NS, repeats, per, lim, pictures, 0, 0, tones)):
         wr(CB + 4 * k, v)
     wr(CB, MAGIC)
+    if TX is not None:
+        os.write(TX, b"play\n")      # returns when the picture is done
+        return result()
     wr(MB_TRIG, 4)
     at("at_set 70 0", 0)            # starts it; unlike at_query this does not wait for an answer
     # While it plays the chip answers nothing, and a timed-out register read makes the driver
@@ -90,7 +96,35 @@ def paint(rows, repeats, per, pictures=1, lim=0, tones=0):
         os.close(f)
     if rd(MB_TRIG) or rd(CB + 28) != 2:
         raise RuntimeError("player not finished: run load.sh again")
+    return result()
+
+
+def result():
     return {n: rd(CB + 4 * k) for n, k in (("error", 11), ("repeats", 12), ("late", 13), ("max_late", 14))}
+
+
+def claim():
+    """Reserve the stick for transmitting. Drivers without spectrum/tx need txlock.ko instead."""
+    global TX
+    path = D + "spectrum/tx"
+    if not os.path.exists(path):
+        if not os.path.exists(LOCK):
+            sys.exit("txlock.ko is not loaded")
+        return
+    phy = D.split("/")[-3]
+    for n in glob.glob(f"/sys/class/ieee80211/{phy}/device/net/*"):
+        with open(n + "/flags") as f:
+            if int(f.read(), 16) & 1:
+                sys.exit(f"{os.path.basename(n)} is up: run load.sh installed first (it resets the chip, scans and takes it down)")
+    try:
+        TX = os.open(path, os.O_WRONLY)
+    except OSError as e:
+        if e.errno == errno.EBUSY:
+            sys.exit("the stick is in use: close the I/Q receiver (or the other play.py)")
+        if e.errno != errno.EOPNOTSUPP:
+            raise
+        if not os.path.exists(LOCK):        # spectrum_paint's own image still works with txlock
+            sys.exit("this firmware cannot transmit: needs iq_dma_v67 or later, or load.sh and txlock.ko")
 
 
 def test_mode(mhz):
@@ -175,7 +209,7 @@ def play_samples(z, a, dc):
     r = paint(1, 2000, STATES["fast"])                              # does the fast timing work?
     carrier_off()
     if r["error"]:
-        raise RuntimeError(f"player error {r['error']}")
+        raise RuntimeError(f"player error {r['error']}: {ERRORS.get(r['error'], 'DMA stuck, run load.sh again')}")
     state = "slow" if r["late"] else "fast"
     print(f"clock state: {state}" + (" (stronger side copies; load.sh again may give the fast state)"
                                      if r["late"] else ""))
@@ -226,8 +260,7 @@ def main():
             p.error(f"this does not fit into one band {BANDS}: change --freq or use a narrower picture")
     a.freq = a.freq or 2412
     D = find_stick()
-    if not os.path.exists(LOCK):
-        sys.exit("txlock.ko is not loaded")
+    claim()
     try:
         test_mode(a.freq)
         r = play_tones(z, a) if tones else play_samples(z, a, dc)

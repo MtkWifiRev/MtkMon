@@ -4,10 +4,12 @@ FW_PATH=$(NEXMON_ROOT)/firmwares/mt7961/20260224
 # loaded into the chip. The mt7921-drv driver streams only on firmware labelled
 # iq_dma_vNN (NN >= 65). Empty keeps the stock "____010000" (the driver then
 # refuses to stream unless loaded with iq_fw_check=0).
-FW_LABEL ?= iq_dma_v66
+FW_LABEL ?= iq_dma_v67
 include $(FW_PATH)/definitions.mk
 
-LOCAL_SRCS=$(wildcard src/*.c)
+# The transmit player is shared with the spectrum_paint patch.
+TX_SRC=../spectrum_paint/src/tx_paint.c
+LOCAL_SRCS=$(wildcard src/*.c) $(TX_SRC)
 COMMON_SRCS=$(wildcard $(NEXMON_ROOT)/patches/common/*.c)
 
 OBJS=$(addprefix obj/,$(notdir $(LOCAL_SRCS:.c=.o)) $(notdir $(COMMON_SRCS:.c=.o)) $(notdir $(FW_SRCS:.c=.o)))
@@ -19,6 +21,7 @@ CFLAGS= \
 	-fplugin-arg-nexmon-chipver=$(NEXMON_CHIP_NUM) \
 	-fplugin-arg-nexmon-fwver=$(NEXMON_FW_VERSION_NUM) \
 	-fplugin-arg-nexmon-fwfile=$(RAM_FILE) \
+	-DTX_PAINT_WITH_ICAP \
 	-DNEXMON_CHIP=$(NEXMON_CHIP) \
 	-DNEXMON_FW_VERSION=$(NEXMON_FW_VERSION) \
     -Wall -Werror -O3 -nostdlib -nostartfiles -ffreestanding \
@@ -38,6 +41,11 @@ obj/%.o: src/%.c
 	$(Q)cat gen/nexmon.pre 2>>log/error.log | gawk '{ if ($$3 != "$@") print; }' > tmp && mv tmp gen/nexmon.pre
 	$(Q)$(CC)gcc $(CFLAGS) -c $< -o $@ >>log/compiler.log
 
+
+obj/tx_paint.o: $(TX_SRC)
+	@printf "\033[0;31m  COMPILING\033[0m %s => %s (details: log/compiler.log)\n" $< $@
+	$(Q)cat gen/nexmon.pre 2>>log/error.log | gawk '{ if ($$3 != "$@") print; }' > tmp && mv tmp gen/nexmon.pre
+	$(Q)$(CC)gcc $(CFLAGS) -c $< -o $@ >>log/compiler.log
 
 obj/%.o: $(NEXMON_ROOT)/patches/common/%.c
 	@printf "\033[0;31m  COMPILING\033[0m %s => %s (details: log/compiler.log)\n" $< $@
